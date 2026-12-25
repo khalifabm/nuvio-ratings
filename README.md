@@ -1,8 +1,8 @@
 # Pick by Rating
 
 A personal Nuvio addon. In Discover, choose a list (All, Comedy, Horror or
-Sci-Fi), then use the genre dropdown to pick a minimum rating: IMDb 5+ to 9+,
-or Rotten Tomatoes critics score 50+ to 95+. Works for movies and series.
+Sci-Fi), then use the genre dropdown to pick a minimum rating: IMDb 6+ to 9+,
+or Rotten Tomatoes critics score 60+ to 95+. Works for movies and series.
 Titles are ordered by number of IMDb votes, so the best known come first.
 
 ## Setup

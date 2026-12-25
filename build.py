@@ -14,8 +14,8 @@ import urllib.request
 from pathlib import Path
 
 # ---------- Settings you can change ----------
-IMDB_STEPS = [5, 5.5, 6, 6.5, 7, 7.5, 8, 8.5, 9]
-RT_STEPS = [50, 60, 70, 75, 80, 85, 90, 95]
+IMDB_STEPS = [6, 6.5, 7, 7.5, 8, 8.5, 9]
+RT_STEPS = [60, 70, 75, 80, 85, 90, 95]
 # catalog id -> (name shown in Nuvio, IMDb genre or None for everything)
 CATALOGS = {
     "all": ("All by rating", None),
@@ -204,7 +204,7 @@ def main():
                 "pageSize": PAGE, "showInHome": False,
             })
     write(OUT / "manifest.json", {
-        "id": "community.nuvio.ratings", "version": "1.0.0", "name": "Pick by Rating",
+        "id": "community.nuvio.ratings", "version": "1.1.0", "name": "Pick by Rating",
         "description": "Choose a minimum IMDb or Rotten Tomatoes rating in Discover.",
         "resources": ["catalog"], "types": ["movie", "series"],
         "idPrefixes": ["tt"], "catalogs": catalogs,
