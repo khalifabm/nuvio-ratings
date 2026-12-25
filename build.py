@@ -31,6 +31,9 @@ SKIP_COUNTRIES = {"in", "ind", "india"}
 SKIP_LANGUAGES = {"hi", "ta", "te", "ml", "kn", "mr", "pa", "gu", "or", "as", "bh",
                   "bho", "hindi", "tamil", "telugu", "malayalam", "kannada",
                   "marathi", "punjabi", "gujarati"}
+# Titles MDBList has no country for are left out too, unless they have this many
+# IMDb votes: nearly all of them are little-known regional films.
+KEEP_UNKNOWN_VOTES = 25000
 # RPDB's shared free key (not a personal one). Posters show the ratings.
 POSTER = ("https://api.ratingposterdb.com/t0-free-rpdb/imdb/"
           "poster-default/{id}.jpg?fallback=true")
@@ -152,7 +155,7 @@ def add_rt(titles):
         group = {t["id"]: t for t in titles if t["kind"] == kind}
         ids = list(group)
         found = widened = 0
-        skipped = set()
+        skipped, known = set(), set()
         for i in range(0, len(ids), BATCH):
             url = f"{MDB_BASE}/imdb/{media}/?apikey={MDB_KEY}"
             items = json.loads(fetch(url, {"ids": ids[i:i + BATCH]}))
@@ -162,6 +165,8 @@ def add_rt(titles):
                 imdb_id = (item.get("imdb_id") or item.get("imdbid")
                            or (item.get("ids") or {}).get("imdb"))
                 score = rt_score(item)
+                if imdb_id in group and item.get("country"):
+                    known.add(imdb_id)
                 if imdb_id in group and is_skipped(item):
                     skipped.add(imdb_id)
                 if imdb_id in group:
@@ -177,8 +182,13 @@ def add_rt(titles):
               f"{widened} gained a genre, {len(skipped)} left out by country or language")
         if ids and not skipped:
             sys.exit("No country information came back. The previous lists stay online.")
+        if ids and len(known) < len(ids) / 2:
+            sys.exit("Most titles came back without a country. The previous lists stay online.")
+        unknown = {i for i in ids if i not in known | skipped
+                   and group[i]["votes"] < KEEP_UNKNOWN_VOTES}
+        print(f"{kind}: {len(unknown)} little-known titles without a country left out")
         for t in titles:
-            if t["id"] in skipped:
+            if t["id"] in skipped or t["id"] in unknown:
                 t["skip"] = True
         if ids and not found:
             sys.exit("No Rotten Tomatoes scores came back. The previous lists stay online.")
@@ -239,7 +249,7 @@ def main():
                 "pageSize": PAGE, "showInHome": False,
             })
     write(OUT / "manifest.json", {
-        "id": "community.nuvio.ratings", "version": "1.3.0", "name": "Pick by Rating",
+        "id": "community.nuvio.ratings", "version": "1.3.1", "name": "Pick by Rating",
         "description": "Choose a minimum IMDb or Rotten Tomatoes rating in Discover.",
         "resources": ["catalog"], "types": ["movie", "series"],
         "idPrefixes": ["tt"], "catalogs": catalogs,
