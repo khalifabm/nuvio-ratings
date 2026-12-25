@@ -11,6 +11,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
+from datetime import datetime, timezone
 from pathlib import Path
 
 # ---------- Settings you can change ----------
@@ -24,8 +25,11 @@ CATALOGS = {
     "scifi": ("Sci-Fi by rating", "Sci-Fi"),
 }
 # Titles with fewer IMDb votes than this are left out.
-MIN_VOTES = {"movie": 2500, "series": 1500}
+MIN_VOTES = {"movie": 10000, "series": 5000}
 MAX_PER_LIST = 20000  # high enough that older titles are not cut off
+# Home screen row: titles from this year and last year with this IMDb rating or more.
+NEW_NAME = "New and highly rated"
+NEW_MIN_IMDB = 7.5
 # Titles from these countries, or originally in these languages, are left out.
 SKIP_COUNTRIES = {"in", "ind", "india"}
 SKIP_LANGUAGES = {"hi", "ta", "te", "ml", "kn", "mr", "pa", "gu", "or", "as", "bh",
@@ -110,6 +114,12 @@ def ranked(titles, field):
                                          -t["votes"], t["id"]))
 
 
+def is_documentary(genres):
+    """Documentaries, plus concert films (music with no story genre)."""
+    names = {g.lower() for g in genres}
+    return "documentary" in names or ("music" in names and names <= {"music", "biography"})
+
+
 def is_skipped(item):
     def codes(*keys):
         found = set()
@@ -147,6 +157,8 @@ def extra_genres(item):
             found.add("Comedy")
         if "horror" in text:
             found.add("Horror")
+        if "documentary" in text:
+            found.add("Documentary")
     return found
 
 
@@ -229,9 +241,23 @@ def main():
     else:
         print("::warning::MDBLIST_KEY is not set, so only IMDb choices were built.")
 
+    before = len(titles)
+    titles = [t for t in titles if not is_documentary(t["genres"])]
+    print(f"{before - len(titles)} documentaries and concert films left out")
+
     shutil.rmtree(OUT, ignore_errors=True)
     catalogs = []
+    this_year = datetime.now(timezone.utc).year
     for kind in ("movie", "series"):
+        fresh = [t for t in titles if t["kind"] == kind and t["imdb"] >= NEW_MIN_IMDB
+                 and int(t["year"] or 0) >= this_year - 1]
+        write_list(kind, "new", None, ranked(fresh, "imdb"))
+        print(f"{kind}: {len(fresh)} titles in the home row")
+        catalogs.append({
+            "type": kind, "id": "new", "name": NEW_NAME,
+            "extra": [{"name": "skip", "isRequired": False}],
+            "extraSupported": ["skip"], "pageSize": PAGE, "showInHome": True,
+        })
         for cat, (name, genre) in CATALOGS.items():
             pool = [t for t in titles if t["kind"] == kind
                     and (genre is None or genre in t["genres"])]
@@ -249,7 +275,7 @@ def main():
                 "pageSize": PAGE, "showInHome": False,
             })
     write(OUT / "manifest.json", {
-        "id": "community.nuvio.ratings", "version": "1.3.1", "name": "Pick by Rating",
+        "id": "community.nuvio.ratings", "version": "1.4.0", "name": "Pick by Rating",
         "description": "Choose a minimum IMDb or Rotten Tomatoes rating in Discover.",
         "resources": ["catalog"], "types": ["movie", "series"],
         "idPrefixes": ["tt"], "catalogs": catalogs,
