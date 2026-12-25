@@ -104,11 +104,26 @@ def rt_score(item):
     return None
 
 
+def extra_genres(item):
+    """IMDb's file stops at three genres per title, so take the rest from MDBList."""
+    found = set()
+    for g in item.get("genres") or []:
+        text = (g.get("title") or g.get("name") or "") if isinstance(g, dict) else str(g)
+        text = text.lower().replace("-", " ")
+        if "sci fi" in text or "science fiction" in text:
+            found.add("Sci-Fi")
+        if "comedy" in text:
+            found.add("Comedy")
+        if "horror" in text:
+            found.add("Horror")
+    return found
+
+
 def add_rt(titles):
     for kind, media in (("movie", "movie"), ("series", "show")):
         group = {t["id"]: t for t in titles if t["kind"] == kind}
         ids = list(group)
-        found = 0
+        found = widened = 0
         for i in range(0, len(ids), BATCH):
             url = f"{MDB_BASE}/imdb/{media}/?apikey={MDB_KEY}"
             items = json.loads(fetch(url, {"ids": ids[i:i + BATCH]}))
@@ -118,11 +133,17 @@ def add_rt(titles):
                 imdb_id = (item.get("imdb_id") or item.get("imdbid")
                            or (item.get("ids") or {}).get("imdb"))
                 score = rt_score(item)
+                if imdb_id in group:
+                    title = group[imdb_id]
+                    new = sorted(extra_genres(item) - set(title["genres"]))
+                    title["genres"] += new
+                    widened += bool(new)
                 if imdb_id in group and score is not None:
                     group[imdb_id]["rt"] = score
                     found += 1
             time.sleep(PAUSE)
-        print(f"{kind}: {found} of {len(ids)} titles have a Rotten Tomatoes score")
+        print(f"{kind}: {found} of {len(ids)} titles have a Rotten Tomatoes score, "
+              f"{widened} gained a genre")
         if ids and not found:
             sys.exit("No Rotten Tomatoes scores came back. The previous lists stay online.")
 
