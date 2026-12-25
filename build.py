@@ -26,6 +26,11 @@ CATALOGS = {
 # Titles with fewer IMDb votes than this are left out.
 MIN_VOTES = {"movie": 2500, "series": 1500}
 MAX_PER_LIST = 20000  # high enough that older titles are not cut off
+# Titles from these countries, or originally in these languages, are left out.
+SKIP_COUNTRIES = {"in", "ind", "india"}
+SKIP_LANGUAGES = {"hi", "ta", "te", "ml", "kn", "mr", "pa", "gu", "or", "as", "bh",
+                  "bho", "hindi", "tamil", "telugu", "malayalam", "kannada",
+                  "marathi", "punjabi", "gujarati"}
 # RPDB's shared free key (not a personal one). Posters show the ratings.
 POSTER = ("https://api.ratingposterdb.com/t0-free-rpdb/imdb/"
           "poster-default/{id}.jpg?fallback=true")
@@ -93,9 +98,28 @@ def load_titles():
             "genres": [] if r["genres"] == "\\N" else r["genres"].split(","),
             "imdb": score, "votes": votes, "rt": None,
         })
-    # Newest year first; within a year, best known first. Unknown years go last.
-    titles.sort(key=lambda t: (-int(t["year"] or 0), -t["votes"], t["id"]))
     return titles
+
+
+def ranked(titles, field):
+    """Newest year first, then highest rated, then most IMDb votes."""
+    return sorted(titles, key=lambda t: (-int(t["year"] or 0), -(t[field] or 0),
+                                         -t["votes"], t["id"]))
+
+
+def is_skipped(item):
+    def codes(*keys):
+        found = set()
+        for key in keys:
+            value = item.get(key)
+            for v in value if isinstance(value, list) else [value]:
+                if isinstance(v, dict):
+                    v = v.get("iso_3166_1") or v.get("code") or v.get("name")
+                if v:
+                    found.add(str(v).strip().lower())
+        return found
+    return bool(codes("country") & SKIP_COUNTRIES
+                or codes("language", "original_language") & SKIP_LANGUAGES)
 
 
 def rt_score(item):
@@ -128,6 +152,7 @@ def add_rt(titles):
         group = {t["id"]: t for t in titles if t["kind"] == kind}
         ids = list(group)
         found = widened = 0
+        skipped = set()
         for i in range(0, len(ids), BATCH):
             url = f"{MDB_BASE}/imdb/{media}/?apikey={MDB_KEY}"
             items = json.loads(fetch(url, {"ids": ids[i:i + BATCH]}))
@@ -137,6 +162,8 @@ def add_rt(titles):
                 imdb_id = (item.get("imdb_id") or item.get("imdbid")
                            or (item.get("ids") or {}).get("imdb"))
                 score = rt_score(item)
+                if imdb_id in group and is_skipped(item):
+                    skipped.add(imdb_id)
                 if imdb_id in group:
                     title = group[imdb_id]
                     new = sorted(extra_genres(item) - set(title["genres"]))
@@ -147,7 +174,12 @@ def add_rt(titles):
                     found += 1
             time.sleep(PAUSE)
         print(f"{kind}: {found} of {len(ids)} titles have a Rotten Tomatoes score, "
-              f"{widened} gained a genre")
+              f"{widened} gained a genre, {len(skipped)} left out by country or language")
+        if ids and not skipped:
+            sys.exit("No country information came back. The previous lists stay online.")
+        for t in titles:
+            if t["id"] in skipped:
+                t["skip"] = True
         if ids and not found:
             sys.exit("No Rotten Tomatoes scores came back. The previous lists stay online.")
 
@@ -182,6 +214,7 @@ def main():
     options = [(f"IMDb {s:g}+", "imdb", s) for s in reversed(IMDB_STEPS)]
     if MDB_KEY:
         add_rt(titles)
+        titles = [t for t in titles if not t.get("skip")]
         options += [(f"RT {s:g}+", "rt", s) for s in reversed(RT_STEPS)]
     else:
         print("::warning::MDBLIST_KEY is not set, so only IMDb choices were built.")
@@ -192,10 +225,11 @@ def main():
         for cat, (name, genre) in CATALOGS.items():
             pool = [t for t in titles if t["kind"] == kind
                     and (genre is None or genre in t["genres"])]
-            write_list(kind, cat, None, pool)
+            write_list(kind, cat, None, ranked(pool, "imdb"))
             for label, field, minimum in options:
                 write_list(kind, cat, label,
-                           [t for t in pool if t[field] is not None and t[field] >= minimum])
+                           ranked([t for t in pool if t[field] is not None
+                                   and t[field] >= minimum], field))
             names = [o[0] for o in options]
             catalogs.append({
                 "type": kind, "id": cat, "name": name,
@@ -205,7 +239,7 @@ def main():
                 "pageSize": PAGE, "showInHome": False,
             })
     write(OUT / "manifest.json", {
-        "id": "community.nuvio.ratings", "version": "1.2.0", "name": "Pick by Rating",
+        "id": "community.nuvio.ratings", "version": "1.3.0", "name": "Pick by Rating",
         "description": "Choose a minimum IMDb or Rotten Tomatoes rating in Discover.",
         "resources": ["catalog"], "types": ["movie", "series"],
         "idPrefixes": ["tt"], "catalogs": catalogs,

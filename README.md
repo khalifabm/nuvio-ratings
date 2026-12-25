@@ -3,7 +3,8 @@
 A personal Nuvio addon. In Discover, choose a list (All, Comedy, Horror or
 Sci-Fi), then use the genre dropdown to pick a minimum rating: IMDb 6+ to 9+,
 or Rotten Tomatoes critics score 60+ to 90+. Works for movies and series.
-Newest years come first; within a year, the best known come first.
+Newest years come first; within a year, the highest rated come first (by IMDb or
+Rotten Tomatoes, whichever you picked). Indian titles are left out.
 
 ## Setup
 
