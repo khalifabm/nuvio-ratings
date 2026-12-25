@@ -26,6 +26,9 @@ CATALOGS = {
 # Titles with fewer IMDb votes than this are left out.
 MIN_VOTES = {"movie": 2500, "series": 1500}
 MAX_PER_LIST = 2000
+# RPDB's shared free key (not a personal one). Posters show the ratings.
+POSTER = ("https://api.ratingposterdb.com/t0-free-rpdb/imdb/"
+          "poster-default/{id}.jpg?fallback=true")
 # ---------------------------------------------
 
 PAGE = 100
@@ -157,7 +160,7 @@ def write(path, data):
 def write_list(kind, cat, option, titles):
     metas = [{
         "id": t["id"], "type": kind, "name": t["name"], "releaseInfo": t["year"],
-        "poster": f"https://images.metahub.space/poster/medium/{t['id']}/img",
+        "poster": POSTER.format(id=t["id"]),
         "genres": t["genres"],
     } for t in titles[:MAX_PER_LIST]]
     base = OUT / "catalog" / kind
