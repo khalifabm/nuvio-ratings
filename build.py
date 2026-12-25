@@ -1,0 +1,200 @@
+#!/usr/bin/env python3
+"""Builds a static Nuvio/Stremio catalog addon: pick a minimum IMDb or
+Rotten Tomatoes rating inside the app. Standard library only."""
+import csv
+import gzip
+import io
+import json
+import os
+import shutil
+import sys
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+# ---------- Settings you can change ----------
+IMDB_STEPS = [5, 5.5, 6, 6.5, 7, 7.5, 8, 8.5, 9]
+RT_STEPS = [50, 60, 70, 75, 80, 85, 90, 95]
+# catalog id -> (name shown in Nuvio, IMDb genre or None for everything)
+CATALOGS = {
+    "all": ("All by rating", None),
+    "comedy": ("Comedy by rating", "Comedy"),
+    "horror": ("Horror by rating", "Horror"),
+    "scifi": ("Sci-Fi by rating", "Sci-Fi"),
+}
+# Titles with fewer IMDb votes than this are left out.
+MIN_VOTES = {"movie": 2500, "series": 1500}
+MAX_PER_LIST = 2000
+# ---------------------------------------------
+
+PAGE = 100
+BATCH = 200
+OUT = Path(os.environ.get("OUT_DIR", "site"))
+IMDB_BASE = os.environ.get("IMDB_BASE", "https://datasets.imdbws.com")
+MDB_BASE = os.environ.get("MDB_BASE", "https://api.mdblist.com")
+MDB_KEY = os.environ.get("MDBLIST_KEY", "").strip()
+PAUSE = float(os.environ.get("PAUSE", "1.1"))  # stays under MDBList's 5-minute limit
+UA = "nuvio-ratings-addon/1.0"
+KINDS = {"movie": "movie", "tvMovie": "movie",
+         "tvSeries": "series", "tvMiniSeries": "series"}
+
+
+def fetch(url, body=None):
+    """GET/POST with retries. Never prints the URL, which may hold the key."""
+    headers = {"User-Agent": UA}
+    data = None
+    if body is not None:
+        data = json.dumps(body).encode()
+        headers["Content-Type"] = "application/json"
+    for attempt in range(4):
+        try:
+            req = urllib.request.Request(url, data=data, headers=headers)
+            with urllib.request.urlopen(req, timeout=180) as r:
+                return r.read()
+        except urllib.error.HTTPError as e:
+            if body is not None and e.code in (401, 403):
+                sys.exit(f"Request refused (HTTP {e.code}). Check the MDBLIST_KEY secret.")
+            err = f"HTTP {e.code}"
+        except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
+            err = type(e).__name__
+        if attempt < 3:
+            time.sleep(PAUSE * 10 * (attempt + 1))
+    sys.exit(f"Request failed after 4 tries ({err}). The previous lists stay online.")
+
+
+def tsv(name):
+    raw = fetch(f"{IMDB_BASE}/{name}")
+    text = io.TextIOWrapper(gzip.GzipFile(fileobj=io.BytesIO(raw)), encoding="utf-8")
+    return csv.DictReader(text, delimiter="\t", quoting=csv.QUOTE_NONE)
+
+
+def load_titles():
+    floor = min(MIN_VOTES.values())
+    ratings = {}
+    for r in tsv("title.ratings.tsv.gz"):
+        votes = int(r["numVotes"])
+        if votes >= floor:
+            ratings[r["tconst"]] = (float(r["averageRating"]), votes)
+    titles = []
+    for r in tsv("title.basics.tsv.gz"):
+        kind = KINDS.get(r["titleType"])
+        if not kind or r["isAdult"] == "1" or r["tconst"] not in ratings:
+            continue
+        score, votes = ratings[r["tconst"]]
+        if votes < MIN_VOTES[kind]:
+            continue
+        titles.append({
+            "id": r["tconst"], "kind": kind, "name": r["primaryTitle"],
+            "year": "" if r["startYear"] == "\\N" else r["startYear"],
+            "genres": [] if r["genres"] == "\\N" else r["genres"].split(","),
+            "imdb": score, "votes": votes, "rt": None,
+        })
+    titles.sort(key=lambda t: (-t["votes"], t["id"]))  # best known first
+    return titles
+
+
+def rt_score(item):
+    for r in item.get("ratings") or []:
+        if r.get("source") == "tomatoes":
+            value = r.get("value")
+            if value is None:
+                value = r.get("score")
+            return float(value) if value is not None and 0 <= value <= 100 else None
+    return None
+
+
+def add_rt(titles):
+    for kind, media in (("movie", "movie"), ("series", "show")):
+        group = {t["id"]: t for t in titles if t["kind"] == kind}
+        ids = list(group)
+        found = 0
+        for i in range(0, len(ids), BATCH):
+            url = f"{MDB_BASE}/imdb/{media}/?apikey={MDB_KEY}"
+            items = json.loads(fetch(url, {"ids": ids[i:i + BATCH]}))
+            if not isinstance(items, list):
+                sys.exit("MDBList sent an unexpected reply. The previous lists stay online.")
+            for item in items:
+                imdb_id = (item.get("imdb_id") or item.get("imdbid")
+                           or (item.get("ids") or {}).get("imdb"))
+                score = rt_score(item)
+                if imdb_id in group and score is not None:
+                    group[imdb_id]["rt"] = score
+                    found += 1
+            time.sleep(PAUSE)
+        print(f"{kind}: {found} of {len(ids)} titles have a Rotten Tomatoes score")
+        if ids and not found:
+            sys.exit("No Rotten Tomatoes scores came back. The previous lists stay online.")
+
+
+def write(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, ensure_ascii=False, separators=(",", ":")),
+                    encoding="utf-8")
+
+
+def write_list(kind, cat, option, titles):
+    metas = [{
+        "id": t["id"], "type": kind, "name": t["name"], "releaseInfo": t["year"],
+        "poster": f"https://images.metahub.space/poster/medium/{t['id']}/img",
+        "genres": t["genres"],
+    } for t in titles[:MAX_PER_LIST]]
+    base = OUT / "catalog" / kind
+    # The apps ask for the next page at "titles received so far",
+    # so the list ends with an empty page at exactly that number.
+    starts = list(range(0, len(metas), PAGE)) + [len(metas)]
+    for skip in dict.fromkeys(starts):
+        args = ([f"genre={option}"] if option else []) + ([f"skip={skip}"] if skip else [])
+        name = base / cat / ("&".join(args) + ".json") if args else base / f"{cat}.json"
+        write(name, {"metas": metas[skip:skip + PAGE]})
+
+
+def main():
+    titles = load_titles()
+    print(f"{len(titles)} titles loaded from IMDb")
+    if not titles:
+        sys.exit("IMDb returned no titles.")
+    options = [(f"IMDb {s:g}+", "imdb", s) for s in reversed(IMDB_STEPS)]
+    if MDB_KEY:
+        add_rt(titles)
+        options += [(f"RT {s:g}+", "rt", s) for s in reversed(RT_STEPS)]
+    else:
+        print("::warning::MDBLIST_KEY is not set, so only IMDb choices were built.")
+
+    shutil.rmtree(OUT, ignore_errors=True)
+    catalogs = []
+    for kind in ("movie", "series"):
+        for cat, (name, genre) in CATALOGS.items():
+            pool = [t for t in titles if t["kind"] == kind
+                    and (genre is None or genre in t["genres"])]
+            write_list(kind, cat, None, pool)
+            for label, field, minimum in options:
+                write_list(kind, cat, label,
+                           [t for t in pool if t[field] is not None and t[field] >= minimum])
+            names = [o[0] for o in options]
+            catalogs.append({
+                "type": kind, "id": cat, "name": name,
+                "extra": [{"name": "genre", "options": names, "isRequired": False},
+                          {"name": "skip", "isRequired": False}],
+                "genres": names, "extraSupported": ["genre", "skip"],
+                "pageSize": PAGE, "showInHome": False,
+            })
+    write(OUT / "manifest.json", {
+        "id": "community.nuvio.ratings", "version": "1.0.0", "name": "Pick by Rating",
+        "description": "Choose a minimum IMDb or Rotten Tomatoes rating in Discover.",
+        "resources": ["catalog"], "types": ["movie", "series"],
+        "idPrefixes": ["tt"], "catalogs": catalogs,
+    })
+    (OUT / ".nojekyll").touch()
+    (OUT / "robots.txt").write_text("User-agent: *\nDisallow: /\n")
+    (OUT / "index.html").write_text(
+        "<!doctype html><meta charset=utf-8><meta name=robots content=noindex>"
+        "<title>Pick by Rating</title><p>Add this address in Nuvio under Addons:</p>"
+        "<p><code id=u></code></p><script>document.getElementById('u').textContent="
+        "new URL('manifest.json',location.href).href</script>", encoding="utf-8")
+    files = [p for p in OUT.rglob("*") if p.is_file()]
+    print(f"{len(files)} files, {sum(p.stat().st_size for p in files) / 1e6:.0f} MB")
+
+
+if __name__ == "__main__":
+    main()
