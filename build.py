@@ -31,10 +31,11 @@ MAX_PER_LIST = 20000  # high enough that older titles are not cut off
 NEW_NAME = "New and highly rated"
 NEW_MIN_IMDB = 7.5
 # Titles from these countries, or originally in these languages, are left out.
-SKIP_COUNTRIES = {"in", "ind", "india"}
+SKIP_COUNTRIES = {"in", "ind", "india", "bd", "bgd", "bangladesh", "np", "npl", "nepal"}
 SKIP_LANGUAGES = {"hi", "ta", "te", "ml", "kn", "mr", "pa", "gu", "or", "as", "bh",
                   "bho", "hindi", "tamil", "telugu", "malayalam", "kannada",
-                  "marathi", "punjabi", "gujarati"}
+                  "marathi", "punjabi", "gujarati",
+                  "bn", "bengali", "ne", "nepali"}
 # Titles MDBList has no country for are left out too, unless they have this many
 # IMDb votes: nearly all of them are little-known regional films.
 KEEP_UNKNOWN_VOTES = 25000
@@ -275,7 +276,7 @@ def main():
                 "pageSize": PAGE, "showInHome": False,
             })
     write(OUT / "manifest.json", {
-        "id": "community.nuvio.ratings", "version": "1.4.0", "name": "Pick by Rating",
+        "id": "community.nuvio.ratings", "version": "1.4.1", "name": "Pick by Rating",
         "description": "Choose a minimum IMDb or Rotten Tomatoes rating in Discover.",
         "resources": ["catalog"], "types": ["movie", "series"],
         "idPrefixes": ["tt"], "catalogs": catalogs,
