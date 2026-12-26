@@ -6,6 +6,7 @@ import gzip
 import io
 import json
 import os
+import re
 import shutil
 import sys
 import time
@@ -46,6 +47,16 @@ KEEP_UNKNOWN_VOTES = 25000
 # MDBList keywords that put a title in the Dystopian list.
 DYSTOPIAN_WORDS = {"dystopia", "dystopian", "dystopian future", "dystopic future",
                    "dystopian society", "dystopian world"}
+# The tag is loose on titles that are not Sci-Fi, so those need one of these as well.
+DYSTOPIAN_SUPPORT = {"totalitarianism", "totalitarian", "totalitarian regime",
+                     "totalitarian government", "totalitarian society", "authoritarianism",
+                     "authoritarian government", "government control", "government surveillance",
+                     "surveillance", "mass surveillance", "surveillance state", "theocracy",
+                     "near future", "futuristic", "future society", "dystopian future",
+                     "dystopian society", "post apocalypse", "post apocalyptic",
+                     "post apocalyptic future", "post apocalyptic world"}
+# MDBList's Family label is ignored on titles with any of these genres.
+NOT_FAMILY = {"Crime", "Thriller", "Romance", "Horror", "War"}
 # Filmed stage shows are left out: by keyword, or by how the title starts.
 STAGE_WORDS = {"filmed play", "filmed theater", "filmed theatre", "filmed musical",
                "filmed stage play", "filmed stage production", "filmed stage show",
@@ -54,6 +65,8 @@ STAGE_WORDS = {"filmed play", "filmed theater", "filmed theatre", "filmed musica
 STAGE_TITLES = ("national theatre live", "nt live", "the metropolitan opera",
                 "met opera", "royal opera house", "shakespeare's globe",
                 "royal shakespeare company")
+STAGE_PHRASES = (" in concert", "live on stage", "live on broadway",
+                 "live from broadway", "at the royal albert hall")
 # RPDB's shared free key (not a personal one). Posters show the ratings.
 POSTER = ("https://api.ratingposterdb.com/t0-free-rpdb/imdb/"
           "poster-default/{id}.jpg?fallback=true")
@@ -165,11 +178,27 @@ def tags_for(item, title, words):
                 or codes(item, "language", "original_language") & {"ja", "japanese"})
     if "Anime" in title["genres"] or ("Animation" in title["genres"] and japanese):
         tags.add("Anime")
-    if words & DYSTOPIAN_WORDS:
+    if words & DYSTOPIAN_WORDS and ("Sci-Fi" in title["genres"] or words & DYSTOPIAN_SUPPORT):
         tags.add("Dystopian")
-    if words & STAGE_WORDS or title["name"].lower().startswith(STAGE_TITLES):
+    name = title["name"].lower()
+    if (words & STAGE_WORDS or name.startswith(STAGE_TITLES)
+            or any(p in name for p in STAGE_PHRASES)):
         tags.add("Stage")
     return tags
+
+
+def tag_new_anime(titles):
+    """MDBList can lag on brand-new anime, so match animated titles it has no
+    country for against the names of anime it does know (two words or more)."""
+    def plain(name):
+        return " " + re.sub(r"[^a-z0-9]+", " ", name.lower()).strip() + " "
+    names = {plain(t["name"]) for t in titles if "Anime" in t["tags"]}
+    names = {n for n in names if len(n.split()) >= 2}
+    for t in titles:
+        if (t.get("unknown") and "Animation" in t["genres"] and "Anime" not in t["tags"]
+                and any(n in plain(t["name"]) for n in names)):
+            t["tags"].add("Anime")
+            print(f"New anime matched by name: {t['name']}")
 
 
 def rt_score(item):
@@ -226,7 +255,13 @@ def add_rt(titles):
                     skipped.add(imdb_id)
                 if imdb_id in group:
                     title = group[imdb_id]
-                    new = sorted(extra_genres(item) - set(title["genres"]))
+                    extra = extra_genres(item)
+                    # Only trust its Family label where IMDb's list may have been cut
+                    # short, or the title is animated.
+                    if (NOT_FAMILY & set(title["genres"])
+                            or not (len(title["genres"]) >= 3 or "Animation" in title["genres"])):
+                        extra.discard("Family")
+                    new = sorted(extra - set(title["genres"]))
                     title["genres"] += new
                     widened += bool(new)
                     words = keywords(item)
@@ -247,6 +282,8 @@ def add_rt(titles):
         unknown = {i for i in ids if i not in known | skipped
                    and group[i]["votes"] < KEEP_UNKNOWN_VOTES}
         print(f"{kind}: {len(unknown)} little-known titles without a country left out")
+        for i in ids:
+            group[i]["unknown"] = i not in known
         for t in titles:
             if t["id"] in skipped or t["id"] in unknown:
                 t["skip"] = True
@@ -284,6 +321,7 @@ def main():
     options = [(f"IMDb {s:g}+", "imdb", s) for s in reversed(IMDB_STEPS)]
     if MDB_KEY:
         add_rt(titles)
+        tag_new_anime(titles)
         titles = [t for t in titles if not t.get("skip")]
         options += [(f"RT {s:g}+", "rt", s) for s in reversed(RT_STEPS)]
     else:
@@ -331,7 +369,7 @@ def main():
                 "pageSize": PAGE, "showInHome": False,
             })
     write(OUT / "manifest.json", {
-        "id": "community.nuvio.ratings", "version": "1.5.0", "name": "Pick by Rating",
+        "id": "community.nuvio.ratings", "version": "1.5.1", "name": "Pick by Rating",
         "description": "Choose a minimum IMDb or Rotten Tomatoes rating in Discover.",
         "resources": ["catalog"], "types": ["movie", "series"],
         "idPrefixes": ["tt"], "catalogs": catalogs,
