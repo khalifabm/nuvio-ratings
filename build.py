@@ -17,12 +17,16 @@ from pathlib import Path
 # ---------- Settings you can change ----------
 IMDB_STEPS = [6, 7, 8, 9]
 RT_STEPS = [60, 70, 80, 90]
-# catalog id -> (name shown in Nuvio, IMDb genre or None for everything)
+# catalog id -> (name shown in Nuvio, genre or tag, None for everything).
+# Anime titles only ever go in the Anime list.
 CATALOGS = {
     "all": ("All by rating", None),
     "comedy": ("Comedy by rating", "Comedy"),
     "horror": ("Horror by rating", "Horror"),
     "scifi": ("Sci-Fi by rating", "Sci-Fi"),
+    "dystopian": ("Dystopian by rating", "Dystopian"),
+    "family": ("Family by rating", "Family"),
+    "anime": ("Anime by rating", "Anime"),
 }
 # Titles with fewer IMDb votes than this are left out.
 MIN_VOTES = {"movie": 10000, "series": 5000}
@@ -39,6 +43,17 @@ SKIP_LANGUAGES = {"hi", "ta", "te", "ml", "kn", "mr", "pa", "gu", "or", "as", "b
 # Titles MDBList has no country for are left out too, unless they have this many
 # IMDb votes: nearly all of them are little-known regional films.
 KEEP_UNKNOWN_VOTES = 25000
+# MDBList keywords that put a title in the Dystopian list.
+DYSTOPIAN_WORDS = {"dystopia", "dystopian", "dystopian future", "dystopic future",
+                   "dystopian society", "dystopian world"}
+# Filmed stage shows are left out: by keyword, or by how the title starts.
+STAGE_WORDS = {"filmed play", "filmed theater", "filmed theatre", "filmed musical",
+               "filmed stage play", "filmed stage production", "filmed stage show",
+               "filmed stage performance", "filmed opera", "filmed broadway show",
+               "recorded stage performance", "stage recording"}
+STAGE_TITLES = ("national theatre live", "nt live", "the metropolitan opera",
+                "met opera", "royal opera house", "shakespeare's globe",
+                "royal shakespeare company")
 # RPDB's shared free key (not a personal one). Posters show the ratings.
 POSTER = ("https://api.ratingposterdb.com/t0-free-rpdb/imdb/"
           "poster-default/{id}.jpg?fallback=true")
@@ -104,7 +119,7 @@ def load_titles():
             "id": r["tconst"], "kind": kind, "name": r["primaryTitle"],
             "year": "" if r["startYear"] == "\\N" else r["startYear"],
             "genres": [] if r["genres"] == "\\N" else r["genres"].split(","),
-            "imdb": score, "votes": votes, "rt": None,
+            "imdb": score, "votes": votes, "rt": None, "tags": set(),
         })
     return titles
 
@@ -121,19 +136,40 @@ def is_documentary(genres):
     return "documentary" in names or ("music" in names and names <= {"music", "biography"})
 
 
+def codes(item, *keys):
+    found = set()
+    for key in keys:
+        value = item.get(key)
+        for v in value if isinstance(value, list) else [value]:
+            if isinstance(v, dict):
+                v = v.get("iso_3166_1") or v.get("code") or v.get("name")
+            if v:
+                found.add(str(v).strip().lower())
+    return found
+
+
 def is_skipped(item):
-    def codes(*keys):
-        found = set()
-        for key in keys:
-            value = item.get(key)
-            for v in value if isinstance(value, list) else [value]:
-                if isinstance(v, dict):
-                    v = v.get("iso_3166_1") or v.get("code") or v.get("name")
-                if v:
-                    found.add(str(v).strip().lower())
-        return found
-    return bool(codes("country") & SKIP_COUNTRIES
-                or codes("language", "original_language") & SKIP_LANGUAGES)
+    return bool(codes(item, "country") & SKIP_COUNTRIES
+                or codes(item, "language", "original_language") & SKIP_LANGUAGES)
+
+
+def keywords(item):
+    return {(k.get("name") if isinstance(k, dict) else str(k) or "").lower().replace("-", " ")
+            for k in item.get("keywords") or []}
+
+
+def tags_for(item, title, words):
+    """Tags that decide which special lists a title goes in, or that drop it."""
+    tags = set()
+    japanese = (codes(item, "country") & {"jp", "jpn", "japan"}
+                or codes(item, "language", "original_language") & {"ja", "japanese"})
+    if "Anime" in title["genres"] or ("Animation" in title["genres"] and japanese):
+        tags.add("Anime")
+    if words & DYSTOPIAN_WORDS:
+        tags.add("Dystopian")
+    if words & STAGE_WORDS or title["name"].lower().startswith(STAGE_TITLES):
+        tags.add("Stage")
+    return tags
 
 
 def rt_score(item):
@@ -158,6 +194,10 @@ def extra_genres(item):
             found.add("Comedy")
         if "horror" in text:
             found.add("Horror")
+        if text in ("family", "kids", "children"):
+            found.add("Family")
+        if text == "anime":
+            found.add("Anime")
         if "documentary" in text:
             found.add("Documentary")
     return found
@@ -169,9 +209,11 @@ def add_rt(titles):
         ids = list(group)
         found = widened = 0
         skipped, known = set(), set()
+        with_words = 0
         for i in range(0, len(ids), BATCH):
             url = f"{MDB_BASE}/imdb/{media}/?apikey={MDB_KEY}"
-            items = json.loads(fetch(url, {"ids": ids[i:i + BATCH]}))
+            items = json.loads(fetch(url, {"ids": ids[i:i + BATCH],
+                                           "append_to_response": ["keyword"]}))
             if not isinstance(items, list):
                 sys.exit("MDBList sent an unexpected reply. The previous lists stay online.")
             for item in items:
@@ -187,12 +229,17 @@ def add_rt(titles):
                     new = sorted(extra_genres(item) - set(title["genres"]))
                     title["genres"] += new
                     widened += bool(new)
+                    words = keywords(item)
+                    with_words += bool(words)
+                    title["tags"] = tags_for(item, title, words)
                 if imdb_id in group and score is not None:
                     group[imdb_id]["rt"] = score
                     found += 1
             time.sleep(PAUSE)
         print(f"{kind}: {found} of {len(ids)} titles have a Rotten Tomatoes score, "
               f"{widened} gained a genre, {len(skipped)} left out by country or language")
+        if ids and not with_words:
+            sys.exit("No keywords came back. The previous lists stay online.")
         if ids and not skipped:
             sys.exit("No country information came back. The previous lists stay online.")
         if ids and len(known) < len(ids) / 2:
@@ -242,6 +289,10 @@ def main():
     else:
         print("::warning::MDBLIST_KEY is not set, so only IMDb choices were built.")
 
+    stage = [t for t in titles if "Stage" in t["tags"]]
+    print(f"{len(stage)} filmed stage shows left out: "
+          + ", ".join(t["name"] for t in stage[:60]))
+    titles = [t for t in titles if "Stage" not in t["tags"]]
     before = len(titles)
     titles = [t for t in titles if not is_documentary(t["genres"])]
     print(f"{before - len(titles)} documentaries and concert films left out")
@@ -250,7 +301,8 @@ def main():
     catalogs = []
     this_year = datetime.now(timezone.utc).year
     for kind in ("movie", "series"):
-        fresh = [t for t in titles if t["kind"] == kind and t["imdb"] >= NEW_MIN_IMDB
+        fresh = [t for t in titles if t["kind"] == kind and "Anime" not in t["tags"]
+                 and t["imdb"] >= NEW_MIN_IMDB
                  and int(t["year"] or 0) >= this_year - 1]
         write_list(kind, "new", None, ranked(fresh, "imdb"))
         print(f"{kind}: {len(fresh)} titles in the home row")
@@ -261,7 +313,10 @@ def main():
         })
         for cat, (name, genre) in CATALOGS.items():
             pool = [t for t in titles if t["kind"] == kind
-                    and (genre is None or genre in t["genres"])]
+                    and ("Anime" in t["tags"]) == (genre == "Anime")
+                    and (genre in (None, "Anime") or genre in t["genres"]
+                         or genre in t["tags"])]
+            print(f"{kind}: {len(pool)} titles in {name}")
             write_list(kind, cat, None, ranked(pool, "imdb"))
             for label, field, minimum in options:
                 write_list(kind, cat, label,
@@ -276,7 +331,7 @@ def main():
                 "pageSize": PAGE, "showInHome": False,
             })
     write(OUT / "manifest.json", {
-        "id": "community.nuvio.ratings", "version": "1.4.1", "name": "Pick by Rating",
+        "id": "community.nuvio.ratings", "version": "1.5.0", "name": "Pick by Rating",
         "description": "Choose a minimum IMDb or Rotten Tomatoes rating in Discover.",
         "resources": ["catalog"], "types": ["movie", "series"],
         "idPrefixes": ["tt"], "catalogs": catalogs,
